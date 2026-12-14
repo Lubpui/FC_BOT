@@ -1,0 +1,13 @@
+__pycache__/
+saves/
+snapshots/
+screens/
+logs/
+*.local
+config.local.json
+accounts/
+.venv/
+*.fcsave
+.locks/
+_state.json
+*.pyc

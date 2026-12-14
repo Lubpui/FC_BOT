@@ -1,0 +1,27 @@
+{
+  "package": "com.ea.gp.fifamobile",
+  "base_resolution": [
+    1280,
+    720
+  ],
+  "mumu_manager_path": "",
+  "extra_ports": [],
+  "save_paths": [
+    "shared_prefs",
+    "databases",
+    "files/Electronic Arts",
+    "files/loginSetting",
+    "files/LastLoginTimeStamp"
+  ],
+  "save_exclude": [],
+  "accounts_dir": "accounts",
+  "input_dir": "C:/backup_bot/FC Reroll",
+  "output_dir": "C:/backup_bot/FC",
+  "daily_from_output": true,
+  "play_style": "daily",
+  "h2h_matches": 5,
+  "match_modes": [
+    "manager",
+    "h2h"
+  ]
+}
