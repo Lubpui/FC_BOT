@@ -20,7 +20,9 @@ from queue import Queue
 
 from . import savefile
 from .accounts import file_label, STYLES, AccountStore
-from .adb import AdbError
+from .adb import Adb, AdbError
+from .density import DensityGuard
+from .game import Game
 from .flow import Ctx, FlowTimeout, Stopped, first_run, reach_home, tutorial_rest
 from . import tasks
 
@@ -80,9 +82,22 @@ class DeviceWorker:
     def _ctx(self) -> Ctx:
         return Ctx(self.serial, self.cfg, log=self.log, stop=self.stop_event)
 
+    def _apply_density(self) -> DensityGuard:
+        """ตั้ง density ให้ตรงกับที่จูนพิกัดไว้ (config device_density) เปลี่ยนจริงแล้วเกมเปิดค้าง = ปิดเกมก่อน
+        จะได้วาด UI ตาม density ใหม่ตอนเปิดรอบถัดไป"""
+        guard = DensityGuard(Adb(self.serial), self.cfg)
+        if guard.apply():
+            self.log(f'ตั้ง {guard.describe()} (คืนค่าเดิมตอนหยุด)')
+            game = Game(guard.adb, self.cfg['package'])
+            if game.is_running():
+                game.stop()
+        return guard
+
     def _main(self):
         self.status('กำลังทำงาน', 'run')
+        density = None
         try:
+            density = self._apply_density()
             while not self.stop_event.is_set():
                 ok = self._one_new() if self.mode == 'new' else self._one_daily()
                 if ok is None:      # ไม่มีงานเหลือ
@@ -97,6 +112,13 @@ class DeviceWorker:
             if self.current:
                 self.store.release(self.current)
                 self.current = ''
+            if density is not None and density.saved is not None:
+                try:
+                    Game(density.adb, self.cfg['package']).stop()   # เกมยังวาดด้วย density ของบอท ปิดก่อนคืนค่า
+                    density.restore()
+                    self.log('คืน density เดิมแล้ว')
+                except AdbError as e:
+                    self.log(f'คืน density ไม่สำเร็จ: {e}')
         self.status('หยุดแล้ว', 'idle')
 
     def _backup_to(self, ctx: Ctx, name: str, stage: str, done: bool = False, stop: bool | None = None, **fields):

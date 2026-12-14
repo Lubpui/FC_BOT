@@ -185,7 +185,7 @@ ONCE_TASKS = {'game_plan': game_plan, 'star_signings': try_star_signings}
 
 
 # ---------------------------------------------------------------- รับของ
-QUEST_TABS_Y = (140, 250, 360, 470, 580)     # แท็บไอคอนซ้ายของหน้า Quests (Shapeshifters / Season / FC / Link Account / Achievement)
+QUEST_TABS_Y = (140, 250, 360, 470, 580, 690)     # แท็บไอคอนซ้ายของหน้า Quests (กิจกรรม / Season / Rivals / Link Account / FC / Achievement) แท็บล่างสุดโผล่แค่ครึ่ง (ตอนมีกิจกรรมจะมี 6 แท็บ)
 
 
 def _claim_quest_list(c: Ctx) -> int:
@@ -231,6 +231,12 @@ def kickoff_tab_x(day: int) -> int:
     return 240 + (day - 1) * 117
 
 
+def tap_kickoff_tab(c: Ctx, day: int, wait: float = 3):
+    """กดแท็บ DAY ของ Kick Off (kickoff_tab_x = จุดที่อยู่ในแท็บนั้นเสมอ ไม่ว่าแท็บไหนเลือกอยู่ซึ่งจะกว้างกว่าแท็บอื่น)
+    แถวแท็บยึดขอบซ้าย -> แปลงด้วย anchor_left บนเครื่องที่มี ui_inset"""
+    c.tap(c.screen.anchor_left(kickoff_tab_x(day)), 130, wait)
+
+
 _FRAC = re.compile(r'(\d+)\s*/\s*(\d+)')
 _V1 = re.compile(r'[VIl|]\s*/?\s*(\d{1,3})')
 
@@ -263,7 +269,7 @@ def kickoff_all(c: Ctx) -> dict:
         return {}
     unlocked, todo, claimed = 0, [], 0
     for d in range(1, 8):
-        c.tap(kickoff_tab_x(d), 130, 3)
+        tap_kickoff_tab(c, d)
         for _ in range(2):
             c.screen.swipe(500, 300, 500, 650, 400)
             c.wait(0.4)
@@ -305,11 +311,22 @@ def claim_everything(c: Ctx) -> dict:
 # ---------------------------------------------------------------- Head to Head
 def _h2h_screen(v, c=None):
     # มีกรอบเขียว = tutorial บังคับกดจุดอื่นก่อน ให้ rule กรอบเขียวจัดการ
-    return v.has_text((110, 30, 430, 65), 'HEAD TO HEAD') and v.has_text((960, 655, 1240, 705), 'PLAY') \
+    return v.has_text((110, 30, 480, 65), 'HEAD TO HEAD') and v.has_text((960, 655, 1240, 705), 'PLAY') \
         and not ui.find_highlight(v.img)
 
 
+def _h2h_count(c: Ctx):
+    c.memo['h2h_played'] = False
+    if not c.memo.get('h2h_counted'):
+        c.memo['h2h_counted'] = True
+        c.memo['h2h_done'] += 1
+        c.log(f"H2H: จบแมตช์ {c.memo['h2h_done']}")
+
+
 def _h2h_play(c: Ctx):
+    # เห็นแมตช์เล่นอยู่ แล้วกลับมาหน้า H2H = จบแมตช์ แม้หน้าผู้เล่นยอดเยี่ยมจะไม่ขึ้น (บางแมตช์ข้ามไปหน้ารางวัลเลย)
+    if c.memo.get('h2h_played'):
+        _h2h_count(c)
     if c.memo['h2h_done'] >= c.memo['h2h_target']:
         c.memo['h2h_finished'] = True
         return
@@ -324,11 +341,13 @@ def _h2h_play(c: Ctx):
 
 
 def _h2h_motm(c: Ctx):
-    if not c.memo.get('h2h_counted'):
-        c.memo['h2h_counted'] = True
-        c.memo['h2h_done'] += 1
-        c.log(f"H2H: จบแมตช์ {c.memo['h2h_done']}")
+    _h2h_count(c)
     c.tap(640, 657, 5)
+
+
+def _h2h_wait_match(c: Ctx):
+    c.memo['h2h_played'] = True
+    c.wait(10)
 
 
 def _pill(*words):
@@ -344,7 +363,7 @@ H2H_RULES = [
     Rule('กำลังหาคู่แข่ง', lambda v, c: v.has_text((240, 160, 400, 200), 'Searching')
          or v.has_text((880, 60, 1050, 90), 'Opponent found'), lambda c: c.wait(4), max_repeat=90),
     Rule('ห้องรอ -> READY', lambda v, c: v.has_text((480, 590, 800, 640), 'READY'), lambda c: c.tap(640, 612, 5)),
-    Rule('แมตช์กำลังเล่น (AUTO)', _match_running, lambda c: c.wait(10), max_repeat=150),
+    Rule('แมตช์กำลังเล่น (AUTO)', _match_running, _h2h_wait_match, max_repeat=150),
     Rule('จบแมตช์ (FULLTIME)', lambda v, c: v.has_text((440, 645, 840, 680), 'FULLTIME'), lambda c: c.wait(5)),
     Rule('ผู้เล่นยอดเยี่ยม -> แตะ', lambda v, c: v.has_text((440, 640, 840, 675), 'TAP TO CONTINUE')
          and not v.has_text((440, 40, 840, 110), 'AMATEUR', 'SEMI', 'PRO', 'WORLD'), _h2h_motm),
@@ -354,8 +373,8 @@ H2H_RULES = [
          or v.has_text((510, 455, 770, 490), 'MATCH REWARDS'),
          lambda c: c.tap(640, 690, 4)),          # "TAP TO CONTINUE" อยู่ล่างสุด
     Rule('popup -> X', lambda v, c: bool(ui.find_close_x(v)), lambda c: c.tap(*ui.find_close_x(c.vision), 3)),
-    Rule('Leaderboard -> ย้อนกลับ', lambda v, c: v.has_text((110, 25, 450, 65), 'LEADERBOARD'), lambda c: c.tap(62, 37, 4)),
-    Rule('หน้า PLAY -> การ์ด Head to Head', lambda v, c: v.has_text((110, 15, 240, 60), 'PLAY')
+    Rule('Leaderboard -> ย้อนกลับ', lambda v, c: v.has_text((110, 25, 490, 65), 'LEADERBOARD'), lambda c: c.tap(62, 37, 4)),
+    Rule('หน้า PLAY -> การ์ด Head to Head', lambda v, c: v.has_text((110, 15, 270, 60), 'PLAY')
          and v.has_text((345, 135, 630, 175), 'HEAD TO HEAD'), lambda c: c.tap(486, 360, 8)),
     Rule('กรอบเขียว (tutorial)', lambda v, c: bool(ui.find_highlight(v.img)),
          lambda c: c.tap(*(lambda h: (h[0] + h[2] // 2, h[1] + h[3] // 2))(ui.find_highlight(c.vision.img)), 4)),
@@ -376,10 +395,10 @@ def play_h2h(c: Ctx, matches: int = 5) -> int:
     if matches <= 0:
         return 0
     c.vision.refresh()
-    here = c.vision.has_text((110, 30, 430, 65), 'HEAD TO HEAD')
+    here = c.vision.has_text((110, 30, 480, 65), 'HEAD TO HEAD')
     if not here and not h2h_forced(c.vision):     # อยู่หน้า H2H หรือ tutorial บังคับอยู่แล้ว ไม่ต้องเดินไปเอง
         _goto_h2h(c)
-    c.memo.update(h2h_done=0, h2h_target=matches, h2h_finished=False)
+    c.memo.update(h2h_done=0, h2h_target=matches, h2h_finished=False, h2h_played=False)
 
     def idle(cc: Ctx, idle_for: float):
         if idle_for > 90 and not cc.game.is_running():
@@ -405,7 +424,7 @@ def play_h2h(c: Ctx, matches: int = 5) -> int:
 # รางวัลแมตช์รายวัน 5 ครั้ง (อ่านจาก AUTO MATCH SETTINGS "(x / 5)")
 # กด PLAY = เล่น 1 แมตช์ / กด AUTO = เล่นต่อเองมีนับถอยหลัง 10 วิ (COUNTDOWN -> CANCEL) บอทใช้ PLAY เท่านั้น
 def _mm_screen(v, c=None):
-    return v.has_text((110, 30, 480, 65), 'MANAGER MODE') and v.has_text((960, 655, 1240, 705), 'PLAY') \
+    return v.has_text((110, 30, 540, 65), 'MANAGER MODE') and v.has_text((960, 655, 1240, 705), 'PLAY') \
         and not v.has_text((375, 190, 640, 235), 'COUNTDOWN') and not ui.find_highlight(v.img)
 
 
@@ -452,7 +471,7 @@ MM_RULES = [
     Rule('ดาว/อันดับ -> แตะ', lambda v, c: v.has_text((440, 640, 840, 710), 'TAP TO CONTINUE', 'TAP TO OPEN')
          or v.has_text((60, 495, 420, 535), 'Match'), lambda c: c.tap(640, 620, 4)),
     Rule('popup -> X', lambda v, c: bool(ui.find_close_x(v)), lambda c: c.tap(*ui.find_close_x(c.vision), 3)),
-    Rule('หน้า PLAY -> การ์ด Manager Mode', lambda v, c: v.has_text((110, 15, 240, 60), 'PLAY')
+    Rule('หน้า PLAY -> การ์ด Manager Mode', lambda v, c: v.has_text((110, 15, 270, 60), 'PLAY')
          and v.has_text((660, 135, 940, 175), 'MANAGER'), lambda c: c.tap(800, 360, 8)),
     Rule('กรอบเขียว (tutorial)', lambda v, c: bool(ui.find_highlight(v.img)),
          lambda c: c.tap(*(lambda h: (h[0] + h[2] // 2, h[1] + h[3] // 2))(ui.find_highlight(c.vision.img)), 4)),
@@ -551,7 +570,7 @@ def _find_gauntlet_kickoff(c: Ctx) -> bool:
     handle_rewards(c, 3)
     if not open_activity_tab(c, 'KICK OFF'):
         return False
-    c.tap(kickoff_tab_x(7), 130, 3)
+    tap_kickoff_tab(c, 7)
     for _ in range(3):
         c.vision.refresh()
         for (x, y, w, h) in ui.find_pills(c.vision.img):
@@ -581,7 +600,7 @@ def _find_gauntlet_play(c: Ctx) -> bool:
             c.screen.swipe(1100, 330, 300, 330, 600)
             c.wait(2)
             c.vision.refresh()
-            if not c.vision.has_text((110, 15, 240, 60), 'PLAY'):     # หน้านี้เลื่อนไม่ได้ swipe กลายเป็นกดการ์ด -> ย้อนกลับ
+            if not c.vision.has_text((110, 15, 270, 60), 'PLAY'):     # หน้านี้เลื่อนไม่ได้ swipe กลายเป็นกดการ์ด -> ย้อนกลับ
                 c.tap(62, 37, 4)
                 handle_rewards(c, 2)
                 break

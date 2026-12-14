@@ -98,7 +98,10 @@ def find_close_x(v: Vision):
 
 
 def google_signin(v: Vision) -> bool:
-    return (v.has_text((540, 185, 740, 235), 'Sign in') and v.has_text((560, 130, 720, 175), 'Google')) \
+    # หน้านี้เป็นของ Google (ไม่มีขอบ safe area) บนมือถือที่มี ui_inset ภาพถูกยืด โลโก้ Google จะอ่านเพี้ยน (เช่น '3o0ogle')
+    return (v.has_text((540, 185, 740, 235), 'Sign in')
+            and (v.has_text((560, 130, 720, 175), 'Google', 'oogle', 'ogle')
+                 or v.has_text((200, 400, 1000, 470), 'Email or phone', 'Email'))) \
         or v.has_text((30, 150, 400, 200), 'Checking info')
 
 

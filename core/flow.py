@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import re
 import threading
 
 import cv2
@@ -18,7 +19,7 @@ from typing import Callable
 
 from .adb import Adb
 from .game import Game
-from .screen import Screen
+from .screen import Screen, ui_inset_for
 from .touch import MultiTouch
 from .vision import Vision
 
@@ -42,7 +43,7 @@ class Ctx:
 
     def __post_init__(self):
         self.adb = Adb(self.serial)
-        self.screen = Screen(self.adb, tuple(self.cfg['base_resolution']))
+        self.screen = Screen(self.adb, tuple(self.cfg['base_resolution']), ui_inset_for(self.cfg, self.serial))
         self.vision = Vision(self.screen)
         self.game = Game(self.adb, self.cfg['package'])
         self._touch: MultiTouch | None = None
@@ -130,14 +131,59 @@ def is_home(v: Vision, c=None) -> bool:
 # รอบแรก: บัญชี guest ใหม่ -> tutorial ฝึกซ้อม -> ถึงหน้าเลือกทีมเหย้า
 # ======================================================================
 
+# ตัวเลือกวันเกิดเป็นหน้าต่างของ Android เอง ตำแหน่งแนวตั้งเปลี่ยนตาม DPI ของเครื่อง
+# (MuMu: หัว CANCEL/CONTINUE อยู่ y~382, Galaxy S9+ density 280: y~280) คอลัมน์ x ตรงกัน
+# พิกัดใน _age_picker เขียนตาม MuMu แล้วเลื่อนตามตำแหน่ง CANCEL ที่หาเจอจริง
+AGE_PICKER_SEARCH = (192, 200, 420, 420)
+AGE_PICKER_CANCEL_Y = 382
+
+
+def _age_picker_found(v: Vision, c=None) -> bool:
+    # ตำแหน่งปกติ (MuMu / มือถือที่ตั้ง device_density ตรงแล้ว) ก่อน: กรอบกว้างมีทั้งพื้นเข้มของเกมและพื้นขาวของ
+    # หน้าต่างนี้ threshold ทั้งกรอบด้วยค่าเดียวจะอ่านไม่ออก จึงใช้ค้นหากว้างเป็นทางสำรองเท่านั้น
+    if v.has_text((192, 360, 420, 405), 'CANCEL'):
+        if c is not None:
+            c.memo['age_picker_dy'] = 0
+        return True
+    pos = v.locate(AGE_PICKER_SEARCH, 'CANCEL')
+    if pos and c is not None:
+        c.memo['age_picker_dy'] = pos[1] - AGE_PICKER_CANCEL_Y
+    return pos is not None
+
+
+AGE_PICKER_YEAR = (300, 585, 530, 635)    # แถวที่เลือกอยู่ของคอลัมน์ปี (พิกัด MuMu ก่อนเลื่อน dy)
+AGE_PICKER_MAX_YEAR = 2004                # ปีเกิดไม่เกินนี้ (อายุเกิน 18 แน่นอน)
+
+
+def _picker_year(c: Ctx, dy: int) -> int | None:
+    x1, y1, x2, y2 = AGE_PICKER_YEAR
+    c.vision.refresh()
+    m = re.search(r'(19|20)\d\d', c.vision.read((x1, y1 + dy, x2, y2 + dy), psm=7))
+    return int(m.group(0)) if m else None
+
+
 def _age_picker(c: Ctx):
-    """เลือกปีเกิด 2000 เดือน 01 ในตัวเลือกแบบหมุน (ลากช้าๆ ครั้งละ ~8 ปี)"""
-    for _ in range(4):
-        c.screen.swipe(416, 650, 416, 450, 600)
+    """เลือกปีเกิด ~2000 เดือน 01 ในตัวเลือกแบบหมุน (ลากช้าๆ ครั้งละหลายปี)
+    MuMu ปัด 4 ครั้งพอดี แต่ความสูงแถวต่างกันตาม DPI จึงอ่านปีที่เลือกอยู่ แล้วปัดต่อจนถึง AGE_PICKER_MAX_YEAR"""
+    dy = c.memo.get('age_picker_dy', 0)
+    year = _picker_year(c, dy)
+    if year and year <= AGE_PICKER_MAX_YEAR:
+        # เลือกไว้แล้วจากรอบก่อน แต่กด CONTINUE ไม่ติด (บนมือถือ ตัวเลือกยังหมุนไม่หยุดตอนกด) -> กด CONTINUE อย่างเดียว
+        c.log(f'ตัวเลือกวันเกิด: ปี {year} เลือกไว้แล้ว -> CONTINUE')
+        c.tap(1015, 381 + dy, 1.5)
+        return
+    year = None
+    for i in range(12):
+        c.screen.swipe(416, 650 + dy, 416, 450 + dy, 600)
         c.wait(0.6)
-    c.screen.swipe(864, 640, 864, 560, 600)
-    c.wait(1.0)
-    c.tap(1015, 381, 1.5)
+        if i >= 3:
+            year = _picker_year(c, dy)
+            if year is None or year <= AGE_PICKER_MAX_YEAR:   # อ่านไม่ออก = ทำแบบเดิม (4 ครั้ง)
+                break
+    c.log(f'ตัวเลือกวันเกิด: ปี {year or "?"} (เลื่อน y {dy:+d})')
+    c.screen.swipe(864, 640 + dy, 864, 560 + dy, 600)
+    c.wait(2.0)    # รอให้ตัวเลือกหยุดหมุน ปุ่ม CONTINUE ถึงจะกดติด (เดิม 1.0 บนมือถือกดไม่ติดรอบแรก)
+    c.tap(1015, 381 + dy, 1.5)
 
 
 STICK = (210, 508)
@@ -158,18 +204,21 @@ def _drill(c: Ctx, title: str):
     t = c.touch
     g = t.gesture()
     T = title.upper()
+    if 'LEARN TO SHOOT' in T or 'AIM AND SHOOT' in T:
+        # ยิงทันทีก่อนจับภาพ: บนมือถือผ่าน wifi จับภาพ ~1.6s + OCR ~0.8s ช้าจนผู้เล่นวิ่งเลยเส้น (STAY ON COURSE)
+        c.memo['last_drill'] = title
+        c.log(f'ฝึก: {T}')
+        t.run(g.tap('b', *BTN_SHOOT, 0.3))
+        return
     # ด่านแย่งบอล: ชื่อ dialog บางทียังเป็น LEARN TO SPRINT ดูจากปุ่มขวาล่างแทน
     c.vision.refresh()
     v = c.vision
-    if v.has_text((1050, 585, 1190, 690), 'TACKLE') or (
-            v.has_text((1060, 590, 1180, 630), 'SPRINT') and not v.has_text((1085, 440, 1185, 480), 'SHOOT')
-            and not v.has_text((1050, 630, 1190, 690), 'SKILL')):     # ด่าน Sprint ปุ่มเป็น SPRINT & SKILL
+    if v.has_text((1050, 585, 1210, 690), 'TACKLE') or (
+            v.has_text((1060, 590, 1210, 630), 'SPRINT') and not v.has_text((1085, 440, 1210, 480), 'SHOOT')
+            and not v.has_text((1050, 630, 1210, 690), 'SKILL')):     # ด่าน Sprint ปุ่มเป็น SPRINT & SKILL
         T = 'LEARN TO DEFEND'
     if 'DRIBBLE AND SHOOT' in T:
         _swipe_stick(g, (300, 508), 3.5)
-    elif 'LEARN TO SHOOT' in T or 'AIM AND SHOOT' in T:
-        # หลังปิด dialog ผู้เล่นวิ่งต่อเองตามแรงส่ง ต้องยิงทันที ถ้าช้าจะวิ่งเลยเส้น (STAY ON COURSE)
-        g.tap('b', *BTN_SHOOT, 0.3)
     elif 'OBSTACLES' in T:
         # เลี้ยงผ่านหุ่นเข้าเขตโทษ แล้วยิงเลย (ถ้าเกมขึ้น AIM AND SHOOT มาก่อน rule ของ dialog จะยิงให้แทน)
         _swipe_stick(g, (300, 508), 2.5).wait(0.3)
@@ -209,6 +258,9 @@ def _drill(c: Ctx, title: str):
 
 DRILL_TITLE = (515, 490, 1015, 530)
 DRILL_CONTINUE = (640, 635, 870, 670)
+# หัวข้อ "Please enter your birth month and year" บน MuMu อยู่ราว y 285-330 แต่บนมือถือ (S9+) อยู่สูงกว่า ~y 275-300
+# กรอบเดิมตัดครึ่งบนของตัวอักษรจน OCR อ่านเพี้ยน จึงขยายให้ครอบทั้งสองแบบ
+BIRTH_TITLE = (240, 262, 1040, 330)
 
 
 def _drill_dialog(v: Vision, c: Ctx) -> bool:
@@ -222,6 +274,14 @@ def _drill_continue(c: Ctx):
     c.memo['idle_retry'] = 0
     title = c.memo.get('dialog_title', '')
     quick = any(k in title.upper() for k in ('LEARN TO SHOOT', 'AIM AND SHOOT'))
+    if quick and c.touch.kind == 'maatouch':
+        # มือถือผ่าน wifi: input tap ไปกลับ ~0.6s (เปิด process ใหม่ทุกครั้ง) ยิงช้าจนผู้เล่นวิ่งเลยเส้น
+        # ส่ง "ปิด dialog -> รอ 0.6s -> ยิง" เป็นท่าเดียวผ่าน maatouch (process เปิดค้างไว้ ส่งถึงทันที) ระยะห่างจะเท่า MuMu
+        c.memo['last_drill'] = title
+        c.log(f'ฝึก: {title.upper()}')
+        c.touch.run(c.touch.gesture().tap('c', 753, 652, 0.05).wait(0.6).tap('b', *BTN_SHOOT, 0.3))
+        c.wait(2.5)
+        return
     c.tap(753, 652, 0.6 if quick else 1.5)
     if 'SUCCESS' not in title.upper():
         _drill(c, title)
@@ -231,7 +291,7 @@ def _drill_continue(c: Ctx):
 def _drill_idle(c: Ctx, idle_for: float):
     """อยู่ในสนามฝึก แต่ไม่มี dialog (เช่น พลาดแล้วเกมเริ่ม attempt ใหม่เอง) -> ทำท่าเดิมซ้ำ"""
     last = c.memo.get('last_drill', '').upper()
-    if idle_for > 2 and 'OBSTACLES' in last and c.vision.has_text((1090, 440, 1180, 480), 'SHOOT'):
+    if idle_for > 2 and 'OBSTACLES' in last and c.vision.has_text((1090, 440, 1210, 480), 'SHOOT'):
         c.log('ปุ่ม SHOOT ขึ้นแล้ว -> ยิง')
         c.touch.run(c.touch.gesture().tap('b', *BTN_SHOOT, 0.3))
         c.memo['last_drill'] = ''
@@ -247,17 +307,17 @@ def _drill_idle(c: Ctx, idle_for: float):
 
 FIRST_RUN_RULES = [
     Rule('เลือกทีมเหย้า (จบรอบแรก)', lambda v, c: v.has_text((110, 15, 700, 60), 'HOME TEAM'), done=True),
-    Rule('ตัวเลือกวันเกิด', lambda v, c: v.has_text((192, 360, 420, 405), 'CANCEL'), _age_picker),
+    Rule('ตัวเลือกวันเกิด', _age_picker_found, _age_picker),
     Rule('ยอมรับข้อตกลง', lambda v, c: v.has_text((540, 415, 740, 455), 'ACCEPT'), lambda c: c.tap(640, 434, 3)),
-    Rule('กรอกวันเกิด', lambda v, c: v.has_text((240, 285, 1040, 330), 'birth'), lambda c: c.tap(640, 369, 1.5)),
+    Rule('กรอกวันเกิด', lambda v, c: v.has_text(BIRTH_TITLE, 'birth'), lambda c: c.tap(640, 369, 1.5)),
     # ไม่มีบัญชี Google ใน emu -> Play Games จะเปิดหน้าล็อกอิน Google ขึ้นมาก่อน กด back ข้ามไป
-    Rule('หน้าล็อกอิน Google -> ข้าม', lambda v, c: v.has_text((540, 185, 740, 235), 'Sign in')
-         and v.has_text((560, 130, 720, 175), 'Google'), lambda c: (c.screen.back(), c.wait(4))),
+    Rule('หน้าล็อกอิน Google -> ข้าม', lambda v, c: ui.google_signin(v), lambda c: (c.screen.back(), c.wait(4))),
     Rule('เลือกวิธีล็อกอิน -> guest', lambda v, c: v.has_text((180, 150, 720, 200), 'SIGN IN'),
          lambda c: (c.memo.__setitem__('signin_seen', True), c.tap(640, 345, 5))),
     Rule('ยินดีต้อนรับ', lambda v, c: v.has_text((380, 390, 890, 440), 'Welcome'), lambda c: c.tap(640, 415, 1.5)),
     Rule('บทเรียนแรก', lambda v, c: v.has_text((380, 390, 890, 470), 'first lesson'), lambda c: c.tap(640, 440, 1.5)),
-    Rule('เริ่มฝึก (PLAY)', lambda v, c: v.has_text((810, 150, 1270, 210), 'OBJECTIVE'), lambda c: c.tap(1040, 660, 15)),
+    # การ์ด OBJECTIVE อยู่ในแถวที่เลื่อนซ้ายขวาได้ ตำแหน่ง x ขยับได้ (มือถือเห็นขอบซ้ายที่ x~781) จึงเริ่มกรอบที่ 770
+    Rule('เริ่มฝึก (PLAY)', lambda v, c: v.has_text((770, 150, 1270, 210), 'OBJECTIVE'), lambda c: c.tap(1040, 660, 15)),
     Rule('ปุ่ม TRAIN', lambda v, c: v.has_text((200, 600, 585, 645), 'TRAIN'), lambda c: c.tap(390, 622, 3)),
     Rule('dialog ฝึกซ้อม', _drill_dialog, _drill_continue),
     Rule('ผลฝึกซ้อม', lambda v, c: v.has_text((200, 115, 700, 160), 'SKILL GAME'), lambda c: c.tap(640, 583, 6)),
@@ -302,7 +362,7 @@ def _rh_close(c):
 def h2h_forced(v, c=None) -> bool:
     """tutorial บังคับให้กดการ์ด Head to Head (แตะที่อื่นเกมไม่รับ)"""
     from . import ui as _ui
-    return v.has_text((110, 15, 240, 60), 'PLAY') and v.has_text((345, 135, 630, 175), 'HEAD TO HEAD') \
+    return v.has_text((110, 15, 270, 60), 'PLAY') and v.has_text((345, 135, 630, 175), 'HEAD TO HEAD') \
         and bool(_ui.find_highlight(v.img))
 
 
@@ -318,7 +378,7 @@ REACH_HOME_RULES = [
     Rule('เลือกทีมเหย้า', lambda v, c: v.has_text((110, 15, 700, 60), 'HOME TEAM'), done=True),
     Rule('เลือกวิธีล็อกอิน (เซฟไม่ครบ?)', lambda v, c: v.has_text((180, 150, 720, 200), 'SIGN IN'),
          lambda c: (_ for _ in ()).throw(FlowTimeout('เกมถามวิธีล็อกอิน: ไฟล์เซฟไม่มี loginSetting'))),
-    Rule('กรอกวันเกิด (เซฟไม่ครบ?)', lambda v, c: v.has_text((240, 285, 1040, 330), 'birth'),
+    Rule('กรอกวันเกิด (เซฟไม่ครบ?)', lambda v, c: v.has_text(BIRTH_TITLE, 'birth'),
          lambda c: (_ for _ in ()).throw(FlowTimeout('เกมถามวันเกิด: ไฟล์เซฟไม่มี shared_prefs'))),
 ]
 
@@ -378,9 +438,18 @@ def _act_pill(c):
     c.tap(*c.memo['pill'], 3.0)
 
 
+# ชื่อหน้า "Kickoff Missions" ยาวถึง x~492 (กรอบเดิมจบที่ 470 บนมือถืออ่านได้แค่ "Kickoff Mission")
+KICKOFF_TITLE = (110, 15, 500, 60)
+
+
 def _chk_highlight(v, c):
-    c.memo['hl'] = ui.find_highlight(v.img)
-    return bool(c.memo['hl'])
+    hl = ui.find_highlight(v.img)
+    if hl and hl[1] < 190 and hl[0] >= 180 and v.has_text(KICKOFF_TITLE, 'Kickoff Missions'):
+        # ขอบเขียวของแท็บ DAY ที่เลือกอยู่ ไม่ใช่ไฮไลต์ของ tutorial (มือถือวาดจอ 1280x720 ตรงๆ เส้นคมจนผ่านเกณฑ์สี
+        # MuMu 960x540 ขยายแล้วเส้นเบลอจึงไม่ติด) ถ้ากดซ้ำ ตัวนับ quiet จะถูกรีเซ็ตจนจบ tutorial ไม่ได้
+        hl = None
+    c.memo['hl'] = hl
+    return bool(hl)
 
 
 def _act_highlight(c):
@@ -440,7 +509,7 @@ def _act_wait_match(c):
 
 
 def _chk_kickoff_done(v, c):
-    if not v.has_text((110, 15, 470, 60), 'Kickoff Missions'):
+    if not v.has_text(KICKOFF_TITLE, 'Kickoff Missions'):
         return False
     c.memo['quiet'] = c.memo.get('quiet', 0) + 1
     return c.memo['quiet'] >= 3
@@ -450,7 +519,7 @@ import cv2  # noqa: E402  (ใช้ใน _find_chevrons)
 
 TUTORIAL_RULES = [
     Rule('หน้าล็อกอิน Google -> ข้าม', lambda v, c: ui.google_signin(v), lambda c: (c.screen.back(), c.wait(4))),
-    Rule('Head to Head -> ย้อนกลับ (ไม่เล่น PvP)', lambda v, c: v.has_text((110, 30, 430, 65), 'HEAD TO HEAD'),
+    Rule('Head to Head -> ย้อนกลับ (ไม่เล่น PvP)', lambda v, c: v.has_text((110, 30, 480, 65), 'HEAD TO HEAD'),
          lambda c: c.tap(62, 37, 4)),
     Rule('แมตช์กำลังเล่น (AUTO)', _match_running, _act_wait_match, max_repeat=150),
     Rule('ตั้งชื่อผู้เล่น', lambda v, c: v.has_text((260, 120, 700, 175), 'ENTER A NAME'), _act_name),
@@ -703,7 +772,7 @@ def _featured_cards(v) -> list[int]:
     hsv = cv2.cvtColor(v.img, cv2.COLOR_BGR2HSV)
     out = []
     for i in range(7):
-        x = 267 + 154 * i
+        x = round(v.screen.fixed(267 + 154 * i))     # หน้านี้เต็มจอ ไม่เว้นขอบ safe area
         a = hsv[580:602, x - 35:x + 35]
         if float(a[..., 1].mean()) > 100 and float(a[..., 2].mean()) > 150:
             out.append(x)
@@ -721,18 +790,22 @@ def claim_featured(c: Ctx) -> int:
         go_home(c)
         if not tap_left_menu(c, 'FEATURED'):
             break
-        handle_rewards(c, 2)
         c.vision.refresh()
-        if not c.vision.has_text((200, 80, 620, 190), 'LOGIN BONUS'):
+        # หน้า FEATURED เองมีปุ่ม X มุมขวาบน ถ้าเรียก handle_rewards ตอนอยู่หน้านี้แล้ว มันจะมองเป็น popup แล้วกดปิดทิ้ง
+        if not c.vision.has_text((0, 100, 215, 420), 'LOGIN', 'DRAFT', 'KICKOFF'):
+            handle_rewards(c, 2)
+            c.vision.refresh()
+        if not c.vision.has_text((200, 80, 620, 190), 'LOGIN BONUS', 'OGIN BONUS'):
             for y in FEATURED_TAB_YS:         # หาแท็บ Login Bonus
                 if c.vision.has_text((0, y - 35, 180, y + 35), 'LOGIN'):
                     c.tap(90, y, 3)
                     c.vision.refresh()
                     break
-        xs = _featured_cards(c.vision) if c.vision.has_text((200, 80, 620, 190), 'LOGIN BONUS') else []
+        xs = _featured_cards(c.vision) if c.vision.has_text((200, 80, 620, 190), 'LOGIN BONUS', 'OGIN BONUS') else []
         if not xs:
             break
-        c.log(f'Featured: รับ Login Bonus วันที่ {(xs[0] - 267) // 154 + 1}')
+        sc = c.screen
+        c.log(f'Featured: รับ Login Bonus วันที่ {round((xs[0] - sc.fixed(267)) / (sc.fixed(421) - sc.fixed(267))) + 1}')
         c.tap(xs[0], 591, 8)              # รับแล้วเกมจะเปิดแพ็ก แล้วกลับหน้าหลักเอง
         handle_rewards(c)
         n += 1

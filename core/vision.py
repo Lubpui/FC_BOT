@@ -63,7 +63,7 @@ class Vision:
         data = self.screen.capture_png()
         self.screen.measure(data)
         raw = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-        self.img = cv2.resize(raw, self.base, interpolation=cv2.INTER_AREA)
+        self.img = self.screen.unpad(cv2.resize(raw, self.base, interpolation=cv2.INTER_AREA))
         self.shot_time = time.time()
         self._ocr_cache.clear()
         return self.img
@@ -83,21 +83,52 @@ class Vision:
         key = (tuple(region), psm)
         if key in self._ocr_cache:
             return self._ocr_cache[key]
-        img = self.crop(region)
-        if img.size == 0:
+        th = self._prep(region)
+        if th is None:
             return ''
-        g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        g = cv2.resize(g, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-        _, th = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        if th.mean() < 127:           # ตัวหนังสือสว่างบนพื้นมืด -> กลับเป็นตัวดำพื้นขาว
-            th = 255 - th
-        th = cv2.copyMakeBorder(th, 10, 10, 10, 10, cv2.BORDER_CONSTANT, value=255)
         try:
             text = tesseract().image_to_string(th, config=f'--psm {psm}').strip()
         except Exception:
             text = ''
         self._ocr_cache[key] = text
         return text
+
+    def _prep(self, region) -> np.ndarray | None:
+        """ภาพสำหรับ OCR: ขยาย 2 เท่า + ขาวดำ (กลับสีถ้าพื้นมืด) + ขอบขาว 10px"""
+        img = self.crop(region)
+        if img.size == 0:
+            return None
+        g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        g = cv2.resize(g, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        _, th = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        if th.mean() < 127:           # ตัวหนังสือสว่างบนพื้นมืด -> กลับเป็นตัวดำพื้นขาว
+            th = 255 - th
+        return cv2.copyMakeBorder(th, 10, 10, 10, 10, cv2.BORDER_CONSTANT, value=255)
+
+    def locate(self, region, word: str, psm: int = 11) -> tuple[int, int] | None:
+        """หาตำแหน่งคำในกรอบ คืนจุดกลางคำ (พิกัดจอฐาน) หรือ None
+        ใช้กับหน้าต่างของ Android เอง (เช่น ตัวเลือกวันเกิด) ที่ตำแหน่งเปลี่ยนตาม DPI ของเครื่อง"""
+        found = self.locate_all(region, word, psm)
+        return found[0] if found else None
+
+    def locate_all(self, region, word: str, psm: int = 11) -> list[tuple[int, int]]:
+        """ทุกตำแหน่งของคำในกรอบ (จุดกลางคำ พิกัดจอฐาน) ตามลำดับที่ tesseract อ่าน"""
+        th = self._prep(region)
+        if th is None:
+            return []
+        try:
+            d = tesseract().image_to_data(th, config=f'--psm {psm}', output_type='dict')
+        except Exception:
+            return []
+        want = _norm(word)
+        out = []
+        for i, t in enumerate(d['text']):
+            if want and want in _norm(t):
+                # กลับจากภาพขยาย 2 เท่า + ขอบ 10px เป็นพิกัดจอฐาน
+                cx = (d['left'][i] + d['width'][i] / 2 - 10) / 2 + region[0]
+                cy = (d['top'][i] + d['height'][i] / 2 - 10) / 2 + region[1]
+                out.append((round(cx), round(cy)))
+        return out
 
     def read_white(self, region, psm: int = 6) -> str:
         """อ่านเฉพาะตัวหนังสือสีขาว (ใช้กับพื้นหลังไล่สี/ลวดลายที่ threshold ปกติอ่านไม่ออก)"""

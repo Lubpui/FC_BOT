@@ -21,12 +21,64 @@ def png_size(data: bytes) -> tuple[int, int]:
     return struct.unpack('>II', data[16:24])
 
 
+def ui_inset_for(cfg: dict, serial: str) -> int:
+    """ขอบ safe area ของเกม (px จอฐาน) จาก config "ui_inset": ตัวเลข หรือ {serial: ตัวเลข}; ไม่ตั้ง = 0"""
+    v = cfg.get('ui_inset', 0)
+    if isinstance(v, dict):
+        v = v.get(serial, 0)
+    try:
+        return max(0, int(v or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 class Screen:
-    def __init__(self, adb: Adb, base=(1280, 720)):
+    """ui_inset: บนมือถือบางรุ่น (Galaxy S9+) เกมเว้นขอบ safe area ซ้าย-ขวา ~35px (จอฐาน) ปุ่มชิดขอบซ้ายเลื่อนไปทางขวา
+    ปุ่มชิดขอบขวาเลื่อนไปทางซ้าย กลางจอไม่เลื่อน ส่วน MuMu ไม่มีขอบนี้ และพิกัดทั้งหมดในบอทเขียนตาม MuMu
+    จึงแปลงที่ทางเข้า-ออกที่เดียว: ภาพจอตัดขอบซ้ายขวาออกแล้วยืดกลับเต็มกว้าง (unpad ใน Vision.refresh) และพิกัดที่จะกด
+    บีบเข้าหากลางจอแบบเดียวกัน (to_device) ภาพ/พิกัดในบอทจึงตรงกับ MuMu ที่ขอบจอ (ตรงกลางๆ คลาดได้ไม่กี่สิบ px)"""
+
+    def __init__(self, adb: Adb, base=(1280, 720), ui_inset: int = 0):
         self.adb = adb
         self.base_w, self.base_h = base
         self.width = self.height = 0
         self.sx = self.sy = 1.0
+        self.ui_inset = ui_inset
+
+    @property
+    def _kx(self) -> float:
+        return (self.base_w - 2 * self.ui_inset) / self.base_w
+
+    def _shift(self) -> float:
+        """ระยะที่ปุ่มชิดขอบเลื่อนจริงบนเครื่องที่มีขอบ (วัดบน S9+: inset 36 -> ปุ่มชิดขอบเลื่อน 32-34)"""
+        return self.ui_inset * 0.9
+
+    def anchor_left(self, x: float) -> float:
+        """x ตาม MuMu ของแถวที่ยึดขอบซ้ายแต่ยาวเลยกลางจอ (เช่นแท็บ DAY ของ Kick Off) -> x ในภาพของบอท
+        (การยืดภาพแบบ unpad แม่นเฉพาะใกล้ขอบ แถวยาวแบบนี้ปลายขวาจะคลาดถึง ~50px ถ้าไม่แก้)"""
+        if not self.ui_inset:
+            return x
+        return (x + self._shift() - self.ui_inset) / self._kx
+
+    def fixed(self, x: float) -> float:
+        """x ตาม MuMu ของหน้าที่เกมวาดเต็มจอโดยไม่เว้นขอบ safe area (เช่น หน้า FEATURED: Login Bonus) -> x ในภาพของบอท"""
+        if not self.ui_inset:
+            return x
+        return (x - self.ui_inset) / self._kx
+
+    def anchor_right(self, x: float) -> float:
+        """เหมือน anchor_left แต่สำหรับของที่ยึดขอบขวา"""
+        if not self.ui_inset:
+            return x
+        return (x - self._shift() - self.ui_inset) / self._kx
+
+    def unpad(self, img):
+        """ภาพจอฐานจริง -> ภาพแบบไม่มีขอบ safe area (ตัดขอบซ้ายขวาแล้วยืดกลับเต็มกว้าง)"""
+        if not self.ui_inset or not self.landscape:
+            return img
+        import cv2
+        i = self.ui_inset
+        return cv2.resize(img[:, i:self.base_w - i], (self.base_w, self.base_h), interpolation=cv2.INTER_LINEAR)
 
     def capture_png(self) -> bytes:
         res = self.adb.run('exec-out', 'screencap', '-p', binary=True, timeout=20)
@@ -58,12 +110,17 @@ class Screen:
     def to_device(self, x: float, y: float) -> tuple[int, int]:
         if not self.width:
             self.measure()
+        if self.ui_inset and self.landscape:
+            x = self.ui_inset + x * self._kx
         return round(x * self.sx), round(y * self.sy)
 
     def to_base(self, x: float, y: float) -> tuple[int, int]:
         if not self.width:
             self.measure()
-        return round(x / self.sx), round(y / self.sy)
+        bx = x / self.sx
+        if self.ui_inset and self.landscape:
+            bx = (bx - self.ui_inset) / self._kx
+        return round(bx), round(y / self.sy)
 
     # ---------- input (รับพิกัดจอฐาน) ----------
     def tap(self, x: float, y: float):

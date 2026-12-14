@@ -29,6 +29,17 @@ import re as _re
 _LABEL = _re.compile(r'^\d+_\[(ALL|DAY)\]_')
 
 
+def device_tag(serial: str) -> str:
+    """ป้ายเครื่องในชื่อบัญชี: มือถือ/เครื่องในเครือข่าย ใช้ IP (10.0.0.135:5555 -> 10.0.0.135)
+    emu บนเครื่องนี้ (127.0.0.1 / localhost / emulator-xxxx) IP ซ้ำกันหมด จึงใช้ port แทนเหมือนเดิม"""
+    host, _, port = serial.rpartition(':')
+    if not host:                                   # ไม่มี port เช่น USB serial / emulator-5554
+        return serial.replace('emulator-', '')
+    if host in ('127.0.0.1', 'localhost', '0.0.0.0'):
+        return port
+    return host
+
+
 def account_id(stem: str) -> str:
     """ตัดป้ายนำหน้าชื่อไฟล์ออก: '3_[ALL]_fc_xxx' -> 'fc_xxx'"""
     return _LABEL.sub('', stem)
@@ -239,7 +250,7 @@ class AccountStore:
         return rows
 
     def new_name(self, serial: str) -> str:
-        return f'fc_{time.strftime("%Y%m%d_%H%M%S")}_{serial.split(":")[-1]}'
+        return f'fc_{time.strftime("%Y%m%d_%H%M%S")}_{device_tag(serial)}'
 
     def store(self, name: str, src: Path, done: bool = False, label: str = ''):
         """เก็บไฟล์เซฟ
