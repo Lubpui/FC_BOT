@@ -48,10 +48,12 @@ class Screen:
 
     @property
     def aspect_ok(self) -> bool:
-        """สัดส่วนจอเท่ากับจอฐานไหม ถ้าไม่เท่า การคูณ scale ตรงๆ อาจพลาดสำหรับปุ่มที่ชิดขอบ"""
-        if not self.height:
+        """สัดส่วนจอเท่ากับจอฐานไหม (ไม่สนแนวตั้ง/นอน: มือถือที่ยังไม่เปิดเกมจะได้จอแนวตั้ง เช่น 720x1280
+        พอเกมเปิดจะหมุนเป็นแนวนอนเอง และ Vision.refresh วัดจอใหม่ทุกภาพ) ถ้าไม่เท่า ปุ่มที่ชิดขอบอาจกดพลาด"""
+        if not self.height or not self.width:
             return False
-        return abs(self.width / self.height - self.base_w / self.base_h) < 0.02
+        a, b = max(self.width, self.height), min(self.width, self.height)
+        return abs(a / b - self.base_w / self.base_h) < 0.02
 
     def to_device(self, x: float, y: float) -> tuple[int, int]:
         if not self.width:

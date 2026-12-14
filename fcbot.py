@@ -69,9 +69,11 @@ def cmd_devices(args, cfg):
             ver = game.installed_version() or '-'
             notes = []
             if not scr.landscape:
-                notes.append('จอแนวตั้ง')
+                notes.append('แนวตั้งตอนนี้ (ปกติถ้ายังไม่เปิดเกม)')
             if not scr.aspect_ok:
-                notes.append(f'สัดส่วนไม่ใช่ {base[0]}:{base[1]}')
+                notes.append(f'⚠ สัดส่วนไม่ใช่ 16:9 ({base[0]}:{base[1]}) ปุ่มชิดขอบอาจกดพลาด')
+            if game.google_accounts():
+                notes.append('⚠ มีบัญชี Google (สร้างบัญชีใหม่ไม่ได้)')
             if game.is_foreground():
                 notes.append('เกมเปิดอยู่')
             print(f'{e.serial:<18} {e.name[:10]:<10} {f"{w}x{h}":<10} '
