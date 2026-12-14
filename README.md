@@ -6,9 +6,14 @@
 ## ไม่ต้องตั้ง port / ขนาดจอเอง
 - หา emu จาก `MuMuManager.exe info -v all` (ได้ adb_port ของทุก instance) ถ้าไม่มี จะสแกน port 16384+32*i, 5555-5585
 - emu ตัวเดียวที่เปิดหลาย port จะตัดตัวซ้ำออก โดยดูจาก boot_id
+- ใช้เฉพาะบางเครื่อง (เช่น มือถือจริงผ่าน adb wifi): ใส่ใน `config.local.json` เช่น
+  `{"devices": ["10.0.0.135:5555", "10.0.0.150:5555"]}` บอทจะใช้แค่เครื่องเหล่านี้ ไม่หา MuMu / ไม่สแกน port
 - ขนาดจอวัดจากภาพ screencap จริง (`wm size` บน MuMu ให้ค่าแนวตั้ง จึงไม่ใช้)
 - พิกัดและกรอบ OCR ทั้งหมดเขียนบนจอฐาน 1280x720 แล้วจะคูณ scale ให้ตามจอจริง (ถ้าจอไม่ใช่ 16:9 GUI จะเตือน)
 - ปุ่มในแมตช์ใช้ multi-touch ผ่าน sendevent (ต้องมี root) ซึ่งแปลงพิกัดตามการหมุนจอให้เอง
+- เครื่องที่ไม่มีจอสัมผัสใน /dev/input (เช่น มือถือถอดจอ) จะใช้ `bin/maatouch` แทนเอง
+  ([MaaTouch](https://github.com/MaaAssistantArknights/MaaTouch) v1.1.0, push ไป `/data/local/tmp` ให้อัตโนมัติ)
+  บังคับได้ด้วย `"touch_backend": "maatouch"` / `"sendevent"` เช็คด้วย `python fcbot.py touchtest -s SERIAL`
 
 ## โครงสร้าง
 | ไฟล์ | หน้าที่ |

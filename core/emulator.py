@@ -147,7 +147,35 @@ def ensure_connected(serial: str) -> bool:
     return adb_states().get(serial) == 'device'
 
 
+def fixed_devices(config: dict) -> list[Emulator]:
+    """config "devices": ["10.0.0.135:5555", ...] = ใช้เฉพาะเครื่องเหล่านี้ (เช่น มือถือจริงผ่าน adb wifi)
+    ไม่ใส่ port จะใช้ 5555"""
+    emus = []
+    for i, d in enumerate(config.get('devices') or []):
+        serial = str(d).strip()
+        if not serial:
+            continue
+        if ':' not in serial:
+            serial += ':5555'
+        port = serial.rsplit(':', 1)[1]
+        emus.append(Emulator(serial=serial, port=int(port) if port.isdigit() else 0,
+                             name=serial.split(':')[0], index=str(i), source='config'))
+    return emus
+
+
 def discover(config: dict, connect: bool = True) -> list[Emulator]:
+    fixed = fixed_devices(config)
+    if fixed:   # ระบุเครื่องไว้แล้ว ไม่หา MuMu / ไม่สแกน port (กันไปแตะเครื่องของบอทตัวอื่น)
+        if not connect:
+            return fixed
+        ok = []
+        for e in fixed:
+            if ensure_connected(e.serial):
+                ok.append(e)
+            else:
+                print(f'[!] ต่อ {e.serial} ไม่ได้')
+        return ok
+
     manager = find_mumu_manager(config.get('mumu_manager_path', ''))
     emus = list_mumu_instances(manager) if manager else []
     if not emus:

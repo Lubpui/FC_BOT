@@ -53,7 +53,7 @@ class Ctx:
         if self._touch is None:
             if not self.screen.width:
                 self.screen.measure()
-            self._touch = MultiTouch(self.screen)
+            self._touch = MultiTouch(self.screen, self.cfg.get('touch_backend', 'auto'))
         return self._touch
 
     def wait(self, seconds: float):

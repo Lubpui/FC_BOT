@@ -5,6 +5,7 @@
     python fcbot.py stop    [-s SERIAL|--all]    ปิดเกม
     python fcbot.py screenshot [-s ...]          เซฟภาพจอจริง + ภาพขนาดจอฐาน ไว้วัดพิกัด
     python fcbot.py tap X Y [-s ...]             กดที่พิกัดจอฐาน (1280x720) ระบบคูณ scale ให้เอง
+    python fcbot.py touchtest [-s ...] [X Y [X2 Y2]]  ดู backend multi-touch (sendevent/maatouch) + ลองกด
     python fcbot.py snapshot NAME -s SERIAL      จดรายชื่อไฟล์ของเกมทั้งหมด
     python fcbot.py diff A B                     เทียบ snapshot สองอัน ว่าไฟล์ไหนเพิ่ม/เปลี่ยน
     python fcbot.py probe -s SERIAL              ช่วยหาไฟล์บัญชี (snapshot ก่อน/หลังล็อกอิน แล้ว diff)
@@ -113,6 +114,27 @@ def cmd_tap(args, cfg):
         print(f'{s}: tap ({args.x},{args.y}) บนจอฐาน -> ({dx},{dy}) บนจอ {scr.width}x{scr.height}')
 
 
+def cmd_touchtest(args, cfg):
+    """ดูว่าเครื่องนี้ใช้ multi-touch แบบไหน (sendevent / maatouch) แล้วลองกด 2 นิ้วพร้อมกัน (ถ้าใส่พิกัด)"""
+    from core.touch import MultiTouch
+    for s in pick_targets(args, cfg):
+        scr = Screen(Adb(s), tuple(cfg['base_resolution']))
+        scr.measure()
+        t = MultiTouch(scr, cfg.get('touch_backend', 'auto'))
+        b = t.backend
+        extra = f'max {b.max_x}x{b.max_y} contacts {b.contacts}' if t.kind == 'maatouch' else b.dev.path
+        print(f'{s}: จอ {scr.width}x{scr.height}  backend={t.kind}  {extra}')
+        if args.xy:
+            x, y = args.xy[:2]
+            g = t.gesture().down('a', x, y)
+            if len(args.xy) >= 4:
+                g.down('b', *args.xy[2:4])
+            g.wait(args.hold).release_all()
+            t.run(g)
+            print(f'{s}: กด {args.xy} ค้าง {args.hold}s แล้ว -> raw {t.to_raw(x, y)}')
+        t.close()
+
+
 def _save_snapshot(serial, cfg, name) -> Path:
     SNAP_DIR.mkdir(exist_ok=True)
     snap = snapshot(Adb(serial), cfg['package'])
@@ -195,6 +217,9 @@ def main():
     t = target(sub.add_parser('tap'))
     t.add_argument('x', type=float)
     t.add_argument('y', type=float)
+    tt = target(sub.add_parser('touchtest'))
+    tt.add_argument('xy', type=float, nargs='*', help='x1 y1 [x2 y2] พิกัดจอฐาน (ไม่ใส่ = แค่ดู backend)')
+    tt.add_argument('--hold', type=float, default=0.3)
     target(sub.add_parser('snapshot'), True).add_argument('name')
     d = sub.add_parser('diff')
     d.add_argument('a')
