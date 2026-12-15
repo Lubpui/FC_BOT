@@ -12,7 +12,8 @@ import cv2
 
 from . import ui
 from .flow import (Ctx, Rule, FlowTimeout, run_rules, go_home, h2h_forced, tap_left_menu, close_popups, handle_rewards, claim_in,
-                   claim_mail, open_activity_tab, is_home, _match_running, REWARD_WORDS)
+                   claim_mail, open_activity_tab, is_home, _match_running, REWARD_WORDS,
+                   DISCONNECT_RULE, is_disconnected, close_disconnect)
 
 # ---------------------------------------------------------------- ตำแหน่งบนจอฐาน
 HOME_PLAY = (1105, 525)
@@ -350,6 +351,14 @@ def _h2h_wait_match(c: Ctx):
     c.wait(10)
 
 
+def _h2h_disconnect(c: Ctx):
+    # แมตช์ที่เน็ตหลุดไม่นับเป็นแมตช์ที่เล่นจบ (กลับมาหน้า H2H แล้วจะเริ่มแมตช์ใหม่แทน)
+    if c.memo.get('h2h_played'):
+        c.log(f"H2H: แมตช์ที่ {c.memo['h2h_done'] + 1} เน็ตหลุด ไม่นับ")
+    c.memo['h2h_played'] = False
+    close_disconnect(c)
+
+
 def _pill(*words):
     def chk(v, c):
         c.memo['pill'] = ui.pill_with(v, *words)
@@ -359,6 +368,7 @@ def _pill(*words):
 
 H2H_RULES = [
     Rule('H2H ครบแล้ว', lambda v, c: c.memo.get('h2h_finished', False), done=True),
+    Rule('เน็ตหลุด -> OK', is_disconnected, _h2h_disconnect, max_repeat=20),
     Rule('หน้า Head to Head -> PLAY', _h2h_screen, _h2h_play),
     Rule('กำลังหาคู่แข่ง', lambda v, c: v.has_text((240, 160, 400, 200), 'Searching')
          or v.has_text((880, 60, 1050, 90), 'Opponent found'), lambda c: c.wait(4), max_repeat=90),
@@ -456,6 +466,7 @@ def _mm_running(v, c):
 
 MM_RULES = [
     Rule('Manager ครบแล้ว', lambda v, c: c.memo.get('mm_finished', False), done=True),
+    DISCONNECT_RULE,
     Rule('นับถอยหลัง auto -> CANCEL', lambda v, c: v.has_text((375, 190, 640, 235), 'COUNTDOWN'),
          lambda c: c.tap(640, 508, 3)),
     Rule('หน้า Manager Mode -> PLAY', _mm_screen, _mm_play),
@@ -625,6 +636,7 @@ def _gauntlet_start(c: Ctx):
 
 GAUNTLET_RULES = [
     Rule('Gauntlet จบแล้ว', lambda v, c: c.memo.get('g_finished', False), done=True),
+    DISCONNECT_RULE,
     Rule('หน้า Gauntlet -> PLAY', _gauntlet_play_btn, _gauntlet_start),
     Rule('แมตช์กำลังเล่น (AUTO)', _match_running, lambda c: c.wait(10), max_repeat=150),
     Rule('จบแมตช์ (FULLTIME)', lambda v, c: v.has_text((440, 645, 840, 680), 'FULLTIME'), lambda c: c.wait(5)),

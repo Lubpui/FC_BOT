@@ -37,6 +37,15 @@ STATUS_COLORS = {'run': '#22c55e', 'idle': '#8a91a1', 'err': '#ef4444', 'info': 
 MAX_LOG_LINES = 600
 
 
+def _short_serial(serial: str) -> str:
+    """ชื่อเครื่องใน log: MuMu (127.0.0.1:16384) ใช้ port / มือถือผ่าน wifi (10.0.0.135:5555) ใช้ IP
+    (เดิมใช้ port อย่างเดียว มือถือทุกเครื่องขึ้นเป็น 5555 เหมือนกันหมด แยกไม่ออก)"""
+    host, sep, port = serial.rpartition(':')
+    if not sep:
+        return serial
+    return port if host.startswith('127.') or host == 'localhost' else host
+
+
 def load_config() -> dict:
     cfg = json.loads((ROOT / 'config.json').read_text(encoding='utf-8'))
     local = ROOT / 'config.local.json'
@@ -294,7 +303,7 @@ class App(ctk.CTk):
 
     # ------------------------------------------------------------------ actions
     def log(self, msg: str, serial: str = ''):
-        line = f'{time.strftime("%H:%M:%S")}  {serial.split(":")[-1] + "  " if serial else ""}{msg}\n'
+        line = f'{time.strftime("%H:%M:%S")}  {_short_serial(serial) + "  " if serial else ""}{msg}\n'
         self.log_box.configure(state='normal')
         self.log_box.insert('end', line)
         lines = int(self.log_box.index('end-1c').split('.')[0])

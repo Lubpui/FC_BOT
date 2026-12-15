@@ -127,6 +127,26 @@ def is_home(v: Vision, c=None) -> bool:
     return v.has_text((95, 5, 260, 40), 'PLAYER') or v.has_text((60, 650, 250, 700), 'QUESTS')
 
 
+# popup เน็ตหลุด "DISCONNECTION ERROR / Network Problem" ซ้อนบนหน้าแมตช์: ปุ่ม AUTO + นาฬิกาข้างหลังยังเห็นอยู่
+# ถ้าไม่เช็คก่อน rule "แมตช์กำลังเล่น" จะจับได้ก่อน แล้วบอทรอเฉยๆ ~30 นาที (ปุ่ม OK สีฟ้าเขียว pill_with ก็หาไม่เจอ)
+DISCONNECT_TITLE = (260, 225, 1020, 280)
+DISCONNECT_BODY = (260, 295, 1020, 340)
+DISCONNECT_OK = (640, 468)
+
+
+def is_disconnected(v: Vision, c=None) -> bool:
+    return v.has_text(DISCONNECT_TITLE, 'DISCONNECTION', 'CONNECTION ERROR') \
+        or v.has_text(DISCONNECT_BODY, 'Network Problem')
+
+
+def close_disconnect(c: Ctx):
+    c.log('เน็ตหลุด (DISCONNECTION ERROR) -> OK')
+    c.tap(*DISCONNECT_OK, 5)
+
+
+DISCONNECT_RULE = Rule('เน็ตหลุด -> OK', is_disconnected, close_disconnect, max_repeat=20)
+
+
 # ======================================================================
 # รอบแรก: บัญชี guest ใหม่ -> tutorial ฝึกซ้อม -> ถึงหน้าเลือกทีมเหย้า
 # ======================================================================
@@ -307,6 +327,7 @@ def _drill_idle(c: Ctx, idle_for: float):
 
 FIRST_RUN_RULES = [
     Rule('เลือกทีมเหย้า (จบรอบแรก)', lambda v, c: v.has_text((110, 15, 700, 60), 'HOME TEAM'), done=True),
+    DISCONNECT_RULE,
     Rule('ตัวเลือกวันเกิด', _age_picker_found, _age_picker),
     Rule('ยอมรับข้อตกลง', lambda v, c: v.has_text((540, 415, 740, 455), 'ACCEPT'), lambda c: c.tap(640, 434, 3)),
     Rule('กรอกวันเกิด', lambda v, c: v.has_text(BIRTH_TITLE, 'birth'), lambda c: c.tap(640, 369, 1.5)),
@@ -368,6 +389,7 @@ def h2h_forced(v, c=None) -> bool:
 
 REACH_HOME_RULES = [
     Rule('tutorial บังคับเล่น H2H', h2h_forced, done=True),
+    DISCONNECT_RULE,
     Rule('หน้าล็อกอิน Google -> ข้าม', _rh_google, lambda c: (c.screen.back(), c.wait(4))),
     Rule('popup -> ปิด', _rh_popup, _rh_close),
     Rule('ปุ่มเขียว (รับของค้าง)', lambda v, c: bool(__import__('core.ui', fromlist=['x']).pill_with(
@@ -518,6 +540,7 @@ def _chk_kickoff_done(v, c):
 import cv2  # noqa: E402  (ใช้ใน _find_chevrons)
 
 TUTORIAL_RULES = [
+    DISCONNECT_RULE,
     Rule('หน้าล็อกอิน Google -> ข้าม', lambda v, c: ui.google_signin(v), lambda c: (c.screen.back(), c.wait(4))),
     Rule('Head to Head -> ย้อนกลับ (ไม่เล่น PvP)', lambda v, c: v.has_text((110, 30, 480, 65), 'HEAD TO HEAD'),
          lambda c: c.tap(62, 37, 4)),
@@ -529,7 +552,9 @@ TUTORIAL_RULES = [
          and ui.has_clock(v, (540, 140, 740, 175)), lambda c: c.tap(640, 657, 6)),
     Rule('ปุ่มเขียว (CONTINUE/เปิดของ)', _chk_pill(*REWARD_WORDS), _act_pill),
     Rule('โค้ชพูด -> แตะ', _chk_bubble, _act_bubble),
-    Rule('ลากนักเตะเข้าทีม', lambda v, c: v.has_text((1110, 25, 1245, 60), 'FILTER'), _act_drag_reserve),
+    # ปุ่ม FILTER: กรอบเดิมของ MuMu + กรอบที่เลื่อนขวา (มือถือที่มี ui_inset ภาพถูกยืด ตัวหนังสือไปอยู่ x~1190-1255)
+    Rule('ลากนักเตะเข้าทีม', lambda v, c: v.has_text((1110, 25, 1245, 60), 'FILTER')
+         or v.has_text((1150, 22, 1270, 60), 'FILTER'), _act_drag_reserve),
     Rule('เลือกทีมเหย้า -> SELECT', lambda v, c: v.has_text((110, 15, 700, 60), 'HOME TEAM'),
          lambda c: (_reset_quiet(c), c.tap(1063, 675, 5))),
     Rule('กรอบเขียว -> กด', _chk_highlight, _act_highlight),
@@ -605,6 +630,8 @@ def pick_reward(c: Ctx) -> bool:
 
 def _popup_close(c: Ctx) -> bool:
     v = c.vision
+    if is_disconnected(v):
+        close_disconnect(c); return True
     if v.has_text((270, 230, 800, 275), 'MISS A BEAT'):
         c.tap(640, 468, 3); return True
     if v.has_text((210, 35, 700, 85), 'LINK ACCOUNTS'):
@@ -654,6 +681,8 @@ def close_popups(c: Ctx, tries: int = 6):
         v.refresh()
         if ui.google_signin(v):
             c.screen.back(); c.wait(4); continue
+        if is_disconnected(v):
+            close_disconnect(c); continue
         if v.has_text((210, 35, 700, 85), 'LINK ACCOUNTS'):
             c.tap(1043, 58, 3); continue
         if v.has_text((270, 230, 800, 275), 'MISS A BEAT'):
