@@ -39,6 +39,8 @@ def _session_takes_mode() -> bool:
         return False
 
 
+MAX_ERRORS = 5     # error ติดกันกี่รอบถึงจะยอมหยุด emu นั้น
+
 MODE_SHORT = {'all': 'เล่นจนครบ', 'daily': 'รายวัน', 'claim': 'รับของ'}
 
 
@@ -98,14 +100,38 @@ class DeviceWorker:
         density = None
         try:
             density = self._apply_density()
+            errors = 0
             while not self.stop_event.is_set():
-                ok = self._one_new() if self.mode == 'new' else self._one_daily()
+                try:
+                    ok = self._one_new() if self.mode == 'new' else self._one_daily()
+                    errors = 0
+                except Stopped:
+                    raise
+                except Exception as e:
+                    # error ชั่วคราว (adb หลุด/ภาพเสีย) ไม่ควรทำให้ emu หยุดถาวร: ปิดเกม พักแล้วเริ่มบัญชีถัดไปใหม่
+                    errors += 1
+                    self.log(f'ผิดพลาด ({errors}/{MAX_ERRORS}): {e}\n{traceback.format_exc()}')
+                    if self.current:
+                        self.store.release(self.current)
+                        self.current = ''
+                    if errors >= MAX_ERRORS:
+                        self.status('error', 'err')
+                        return
+                    self.status(f'ผิดพลาด รอเริ่มใหม่ ({errors}/{MAX_ERRORS})', 'err')
+                    try:
+                        Game(Adb(self.serial), self.cfg['package']).stop()
+                    except Exception:
+                        pass
+                    if self.stop_event.wait(30):
+                        break
+                    self.status('กำลังทำงาน', 'run')
+                    continue
                 if ok is None:      # ไม่มีงานเหลือ
                     break
         except Stopped:
             pass
         except Exception as e:
-            self.log(f'ผิดพลาด: {e}\n{traceback.format_exc(limit=3)}')
+            self.log(f'ผิดพลาด: {e}\n{traceback.format_exc()}')
             self.status('error', 'err')
             return
         finally:
@@ -171,10 +197,14 @@ class DeviceWorker:
             tutorial_rest(ctx)                  # เกมยังเปิดอยู่ เล่นต่อจากหน้าเดิมได้เลย
             self._backup_to(ctx, name, 'tutorial_done')
             self._session(ctx, name, mode='all' if self.style == 'all' else 'daily')
-        except FlowTimeout as e:
+        except (FlowTimeout, AdbError) as e:
             self.log(f'tutorial/งานวันแรกไม่จบ: {e}')
-            self._backup_to(ctx, name, self.store.state(name).get('stage', 'kickoff_done'), note=str(e),
-                            fails=self.store.state(name).get('fails', 0) + 1)
+            fails = self.store.state(name).get('fails', 0) + 1
+            try:
+                self._backup_to(ctx, name, self.store.state(name).get('stage', 'kickoff_done'), note=str(e)[:80],
+                                fails=fails)
+            except AdbError:
+                self.store.update(name, note=str(e)[:80], fails=fails)
         self.store.release(name)
         self.current = ''
         self.log(f'เก็บบัญชี {name} แล้ว')

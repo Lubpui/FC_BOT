@@ -150,9 +150,10 @@ class Screen:
             import cv2
             import numpy as np
             img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-            img = cv2.resize(img, (self.base_w, self.base_h), interpolation=cv2.INTER_AREA)
-            base = folder / f'{name}_base{self.base_w}x{self.base_h}.png'
-            cv2.imwrite(str(base), img)
+            if img is not None:          # PNG ไม่ครบ (adb Wi-Fi) = ข้ามภาพจอฐาน เก็บแค่ภาพดิบ
+                img = cv2.resize(img, (self.base_w, self.base_h), interpolation=cv2.INTER_AREA)
+                base = folder / f'{name}_base{self.base_w}x{self.base_h}.png'
+                cv2.imwrite(str(base), img)
         except ImportError:
             pass
         return raw, base

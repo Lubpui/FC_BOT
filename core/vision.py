@@ -60,9 +60,19 @@ class Vision:
 
     # ---------- จับภาพ ----------
     def refresh(self) -> np.ndarray:
-        data = self.screen.capture_png()
+        # adb ผ่าน Wi-Fi (มือถือ) บางทีส่ง PNG มาไม่ครบ: หัวไฟล์ถูกแต่ถอดภาพไม่ได้ (imdecode คืน None)
+        # ถ้าส่งต่อเข้า cv2.resize จะได้ error "!ssize.empty()" แล้ว worker ล้ม -> จับใหม่สูงสุด 3 ครั้ง
+        raw = None
+        for attempt in range(3):
+            data = self.screen.capture_png()
+            raw = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+            if raw is not None and raw.size:
+                break
+            time.sleep(1.0)
+        else:
+            from .adb import AdbError
+            raise AdbError(f'{self.screen.adb.serial}: screencap ได้ภาพเสีย (ถอดภาพไม่ได้ 3 ครั้ง)')
         self.screen.measure(data)
-        raw = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
         self.img = self.screen.unpad(cv2.resize(raw, self.base, interpolation=cv2.INTER_AREA))
         self.shot_time = time.time()
         self._ocr_cache.clear()
