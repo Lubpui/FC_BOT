@@ -102,8 +102,9 @@ class DeviceCard(ctk.CTkFrame):
 
 
 class App(ctk.CTk):
-    def __init__(self):
+    def __init__(self, autostart: str | None = None):
         super().__init__()
+        self.autostart = autostart if autostart in MODES else None   # --autostart MODE: สแกนเสร็จแล้วกดเริ่มทั้งหมดเอง
         ctk.set_appearance_mode('dark')
         self.cfg = load_config()
         self.store = self._make_store()
@@ -111,7 +112,7 @@ class App(ctk.CTk):
         self.events: queue.Queue = queue.Queue()
         self.workers: dict[str, DeviceWorker] = {}
         self.cards: dict[str, DeviceCard] = {}
-        self.mode_key = 'new'
+        self.mode_key = self.autostart or 'new'
         self.style_key = self.cfg.get('play_style', 'daily') if self.cfg.get('play_style') in STYLES else 'daily'
 
         self.title('FC Mobile Bot')
@@ -380,6 +381,10 @@ class App(ctk.CTk):
         if self.cards:
             self.load_dev.set(next(iter(self.cards)))
         self.refresh_accounts()
+        if self.autostart and self.cards:
+            self.autostart = None
+            self.log(f'เริ่มอัตโนมัติ (--autostart): {MODES[self.mode_key]} · {STYLES[self.style_key]}')
+            self.start_all()
 
     def start_device(self, serial):
         w = self.workers.get(serial)
@@ -531,4 +536,7 @@ if __name__ == '__main__':
     _install_crash_log()
     if hasattr(sys.stdout, 'reconfigure') and sys.stdout:
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-    App().mainloop()
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--autostart', choices=list(MODES), help='สแกนเสร็จแล้วเริ่มทุกเครื่องในโหมดนี้เลย')
+    App(autostart=ap.parse_args().autostart).mainloop()

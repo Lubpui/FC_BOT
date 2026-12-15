@@ -146,6 +146,28 @@ def close_disconnect(c: Ctx):
 
 DISCONNECT_RULE = Rule('เน็ตหลุด -> OK', is_disconnected, close_disconnect, max_repeat=20)
 
+# popup INFO "Matchmaking failed because a match is already underway." หลังเน็ตหลุดกลางแมตช์ เซิร์ฟเวอร์ยังถือว่าแมตช์เก่าค้าง
+# ปุ่ม PLAY ข้างหลังยังเห็นอยู่ ถ้าไม่เช็คก่อน rule "-> PLAY" จะกด PLAY ซ้ำจนค้าง (เคยเกิดกับ 135 ใน Manager Mode)
+# กด OK แล้วรอให้แมตช์เก่าหมดไปก่อนค่อยกด PLAY ใหม่
+UNDERWAY_BODY = (200, 330, 1080, 380)
+UNDERWAY_OK = (640, 436)
+UNDERWAY_WAIT = 45
+
+
+def is_match_underway(v: Vision, c=None) -> bool:
+    return v.has_text(UNDERWAY_BODY, 'already underway', 'Matchmaking failed')
+
+
+def close_underway(c: Ctx):
+    c.log(f'แมตช์เก่ายังค้างอยู่ (Matchmaking failed) -> OK แล้วรอ {UNDERWAY_WAIT}s')
+    c.tap(*UNDERWAY_OK, 2)
+    for k in ('mm_tap_at', 'h2h_tap_at'):     # ให้กด PLAY ใหม่ได้ทันทีหลังรอ
+        c.memo.pop(k, None)
+    c.wait(UNDERWAY_WAIT)
+
+
+UNDERWAY_RULE = Rule('แมตช์เก่ายังค้าง -> OK', is_match_underway, close_underway, max_repeat=15)
+
 
 # ======================================================================
 # รอบแรก: บัญชี guest ใหม่ -> tutorial ฝึกซ้อม -> ถึงหน้าเลือกทีมเหย้า
@@ -632,6 +654,8 @@ def _popup_close(c: Ctx) -> bool:
     v = c.vision
     if is_disconnected(v):
         close_disconnect(c); return True
+    if is_match_underway(v):
+        c.tap(*UNDERWAY_OK, 3); return True
     if v.has_text((270, 230, 800, 275), 'MISS A BEAT'):
         c.tap(640, 468, 3); return True
     if v.has_text((210, 35, 700, 85), 'LINK ACCOUNTS'):
@@ -683,6 +707,8 @@ def close_popups(c: Ctx, tries: int = 6):
             c.screen.back(); c.wait(4); continue
         if is_disconnected(v):
             close_disconnect(c); continue
+        if is_match_underway(v):
+            c.tap(*UNDERWAY_OK, 3); continue
         if v.has_text((210, 35, 700, 85), 'LINK ACCOUNTS'):
             c.tap(1043, 58, 3); continue
         if v.has_text((270, 230, 800, 275), 'MISS A BEAT'):
