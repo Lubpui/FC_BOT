@@ -26,7 +26,8 @@ MAX_FAILS = 3
 
 
 import re as _re
-_LABEL = _re.compile(r'^\d+_\[(ALL|DAY)\]_')
+# ป้ายนำหน้าชื่อไฟล์: [นักเตะที่สุ่มได้_]วันKickOff_[ALL|DAY]_  เช่น MARCELO-PETIT_3_[ALL]_fc_xxx
+_LABEL = _re.compile(r'^(?:[A-Z0-9\-]+_)?\d+_\[(ALL|DAY)\]_')
 
 
 def device_tag(serial: str) -> str:
@@ -46,8 +47,11 @@ def account_id(stem: str) -> str:
 
 
 def file_label(st: dict) -> str:
-    """ป้ายชื่อไฟล์จากสถานะ: วันที่ Kick Off ผ่านแล้ว + แบบเล่น (ALL = จบในวันเดียว, DAY = วันต่อวัน)"""
-    return f"{int(st.get('kickoff_day') or 0)}_[{'ALL' if st.get('play_style') == 'all' else 'DAY'}]_"
+    """ป้ายชื่อไฟล์จากสถานะ: [นักเตะที่สุ่มได้ (โหมดดอง)] + วันที่ Kick Off ผ่านแล้ว + แบบเล่น
+    (ALL = จบในวันเดียว, DAY = วันต่อวัน) นักเตะเรียงตามตัวอักษรต่อกันด้วย - แบบ PES_M"""
+    players = '-'.join(sorted({_re.sub(r'[^A-Z0-9]', '', str(n).upper()) for n in st.get('players') or []} - {''}))
+    return (f"{players}_" if players else '') + \
+        f"{int(st.get('kickoff_day') or 0)}_[{'ALL' if st.get('play_style') == 'all' else 'DAY'}]_"
 
 
 def dirs_from_config(cfg: dict, root: str | Path) -> tuple[Path, Path]:
@@ -97,6 +101,20 @@ def plan_for(st: dict, default_style: str = 'daily', today: str | None = None, m
                 'text': f'ยังไม่จบ tutorial → เล่นต่อ แล้ว {what} (แบบ{STYLES[style]}){tag}'}
     return {'action': 'play', 'mode': mode, 'style': style,
             'text': f'{ko_txt}, แบบ{STYLES[style]}{tag} → {what}'}
+
+
+def plan_dong(st: dict, today: str | None = None, gacha: bool = False) -> dict:
+    """โหมดดอง: ทุกบัญชีวันละครั้ง รับของ (+ สุ่ม) แล้วเซฟทับที่เดิม"""
+    today = today or dt.date.today().isoformat()
+    players = ', '.join(st.get('players') or [])
+    have = f'  [มี {players}]' if players else ''
+    if st.get('dong_fails', 0) >= MAX_FAILS:
+        return {'action': 'skip', 'mode': 'dong', 'text': f'ดองพลาด {st.get("dong_fails")} ครั้งติด → ข้าม (ดู note){have}'}
+    if st.get('last_dong') == today:
+        return {'action': 'skip', 'mode': 'dong', 'text': f'ดองแล้ววันนี้ → ข้าม{have}'}
+    if st.get('stage') != 'tutorial_done':        # เมนูรับของยังไม่ปลดล็อก โหลดไปก็เสียเวลาเปล่า
+        return {'action': 'skip', 'mode': 'dong', 'text': 'tutorial ยังไม่จบ → ข้าม (ฟาร์มบัญชีเดิมให้จบก่อน)'}
+    return {'action': 'play', 'mode': 'dong', 'text': f'รับของ{" + สุ่ม" if gacha else ""}{have}'}
 
 
 def queue_key(st: dict, plan: dict, today: str | None = None):
@@ -229,15 +247,16 @@ class AccountStore:
             if changed:
                 self._save(data)
 
-    def summary(self, default_style: str = 'daily', matches: int = 5) -> list[dict]:
-        """ทุกบัญชี เรียงตามลำดับที่จะถูกหยิบไปเล่น"""
+    def summary(self, default_style: str = 'daily', matches: int = 5, mode: str = 'daily',
+                gacha: bool = False) -> list[dict]:
+        """ทุกบัญชี เรียงตามลำดับที่จะถูกหยิบไปเล่น (mode='dong' = คิวของโหมดดอง: ดองล่าสุดนานสุดก่อน)"""
         self.sync_from_files()
         data = self._load()
         today = dt.date.today().isoformat()
         rows = []
         for n in self.names():
             s = self._public(data.get(n, {}))
-            p = plan_for(s, default_style, today, matches)
+            p = plan_dong(s, today, gacha) if mode == 'dong' else plan_for(s, default_style, today, matches)
             locked = self.is_locked(n)
             rows.append({'name': n, 'where': self.where(n), 'stage': s.get('stage', '-'),
                          'last_daily': s.get('last_daily', '-'),
@@ -245,7 +264,9 @@ class AccountStore:
                          'style': s.get('play_style', ''), 'daily_today': s.get('last_daily') == today,
                          'locked': locked, 'note': s.get('note', ''), 'plan': p,
                          'preview': 'กำลังเล่นอยู่ (ล็อก)' if locked else p['text'],
-                         '_key': queue_key(s, p, today) + (n,)})
+                         'players': s.get('players') or [], 'last_dong': s.get('last_dong', '-'),
+                         '_key': ((p['action'] == 'skip', s.get('last_dong') or '', n) if mode == 'dong'
+                                  else queue_key(s, p, today) + (n,))})
         rows.sort(key=lambda r: r['_key'])
         return rows
 
@@ -301,9 +322,9 @@ class AccountStore:
         for p in self.lock_dir.glob('*.lock'):
             p.unlink(missing_ok=True)
 
-    def claim_next(self, owner: str, want=None, default_style: str = 'daily') -> str | None:
+    def claim_next(self, owner: str, want=None, default_style: str = 'daily', mode: str = 'daily') -> str | None:
         """จองบัญชีถัดไปตามลำดับคิว (เหมือนในแท็บบัญชี) ข้ามตัวที่แผนบอกว่าข้าม"""
-        for r in self.summary(default_style):
+        for r in self.summary(default_style, mode=mode):
             if r['plan']['action'] == 'skip' or r['locked']:
                 continue
             n = r['name']

@@ -3,6 +3,8 @@
 โหมด:
 - new      : สร้างบัญชี guest ใหม่ เล่น tutorial ช่วงแรก แล้วเก็บเป็น .fcsave ในโฟลเดอร์ output (วนไปเรื่อยๆ)
 - daily    : หยิบบัญชีตามลำดับคิว (input + output) -> เข้าเกม -> งานตามแบบเล่น -> เซฟลง output (ลบจาก input)
+- dong     : โหลดดอง ทุกบัญชีวันละครั้ง -> รับของ -> (สุ่ม Draft ถ้าติ๊ก gacha_enabled) -> เซฟทับที่เดิม -> บัญชีถัดไป
+             สุ่มได้นักเตะใน gacha_wanted ชื่อจะไปอยู่หน้าชื่อไฟล์ (core/gacha.py)
 
 แบบเล่น (play_style ฝังในสถานะบัญชี ตั้งครั้งแรกที่บัญชีถูกเล่น):
 - all   : รอบแรกเล่นจนภารกิจ Kick Off ครบ (tasks.session mode='all') วันต่อๆ ไปรับของอย่างเดียว ('claim')
@@ -24,11 +26,12 @@ from .adb import Adb, AdbError
 from .density import DensityGuard
 from .game import Game
 from .flow import Ctx, FlowTimeout, Stopped, first_run, reach_home, tutorial_rest
-from . import tasks
+from . import gacha, tasks
 
 MODES = {
     'new': 'สร้างบัญชีใหม่ (รอบแรก)',
     'daily': 'ฟาร์มบัญชีเดิม (โหลดทีละไฟล์)',
+    'dong': 'โหลดดอง (รับของ/สุ่ม)',
 }
 
 
@@ -103,7 +106,7 @@ class DeviceWorker:
             errors = 0
             while not self.stop_event.is_set():
                 try:
-                    ok = self._one_new() if self.mode == 'new' else self._one_daily()
+                    ok = {'new': self._one_new, 'dong': self._one_dong}.get(self.mode, self._one_daily)()
                     errors = 0
                 except Stopped:
                     raise
@@ -234,6 +237,49 @@ class DeviceWorker:
         fields = {k: v for k, v in upd.items() if k not in ('stage', 'done', 'claimed')}
         fields.update(extra, last_daily=today, note='', fails=0)
         self._backup_to(ctx, name, 'tutorial_done', done=True, **fields)
+
+    def _one_dong(self):
+        gacha_on = bool(self.cfg.get('gacha_enabled'))
+        name = self.store.claim_next(self.serial, mode='dong')
+        if not name:
+            self.log('ดองครบทุกบัญชีของวันนี้แล้ว')
+            return None
+        self.current = name
+        st = self.store.state(name)
+        ctx = self._ctx()
+        today = dt.date.today().isoformat()
+        self.status(f'ดอง: {name}', 'run')
+        self.log(f'== ดองบัญชี {name}: รับของ{" + สุ่ม" if gacha_on else ""}')
+        try:
+            savefile.restore(ctx.adb, self.cfg['package'], self.store.path(name))
+            ctx.game.launch()
+            end = reach_home(ctx)
+            if 'HOME TEAM' in end.upper() or 'ทีมเหย้า' in end:
+                self.log(f'{name}: tutorial ยังไม่จบ -> ข้าม (ใช้โหมดฟาร์มบัญชีเดิมเล่นต่อก่อน)')
+                ctx.game.stop()
+                self.store.update(name, last_dong=today, note='ดอง: tutorial ยังไม่จบ')
+                return True
+            tasks.final_claims(ctx)
+            players = list(st.get('players') or [])
+            if gacha_on:
+                for p in gacha.run(ctx, self.cfg):
+                    if p not in players:
+                        players.append(p)
+            self._backup_to(ctx, name, st.get('stage', 'tutorial_done'), stop=True, last_dong=today,
+                            players=sorted(players), dong_fails=0, note='')
+            self.log(f'เก็บบัญชี {name} แล้ว' + (f' (มี {", ".join(players)})' if players else ''))
+        except (FlowTimeout, AdbError) as e:
+            self.log(f'{name}: {e}')
+            fails = self.store.state(name).get('dong_fails', 0) + 1
+            try:
+                self._backup_to(ctx, name, self.store.state(name).get('stage', 'tutorial_done'), stop=True,
+                                note=str(e)[:80], dong_fails=fails)
+            except AdbError:
+                self.store.update(name, note=str(e)[:80], dong_fails=fails)
+        finally:
+            self.store.release(name)
+            self.current = ''
+        return True
 
     def _one_daily(self):
         # ลำดับเดียวกับแท็บบัญชี: ยังไม่จบ tutorial -> Kick Off ตามหลัง -> last_daily เก่าสุด

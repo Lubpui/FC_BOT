@@ -20,6 +20,7 @@ from core.accounts import STYLES, AccountStore, dirs_from_config
 from core.adb import Adb, find_adb
 from core.emulator import discover, find_mumu_manager
 from core.game import Game
+from core.gacha import boxes_from_text, boxes_to_text, parse_boxes
 from core.savefile import restore
 from core.screen import Screen
 from core.worker import MODES, DeviceWorker
@@ -166,6 +167,11 @@ class App(ctk.CTk):
         self.style_seg.pack(side='left')
         self.style_hint = ctk.CTkLabel(bar, text='', font=f(11), text_color=MUTED)
         self.style_hint.pack(side='left', padx=12)
+        # sub mode ของโหมดดอง: ติ๊กแล้วสุ่ม Draft ต่อหลังรับของ (ตั้งตู้/รายชื่อนักเตะในแท็บตั้งค่า)
+        self.gacha_chk = ctk.CTkCheckBox(bar, text='สุ่มด้วย', font=f(12), text_color=TEXT, fg_color=ACCENT,
+                                         hover_color='#16a34a', border_color=BORDER, command=self._on_gacha)
+        if self.cfg.get('gacha_enabled'):
+            self.gacha_chk.select()
         self._update_style_hint()
 
     def _build_tabs(self):
@@ -265,6 +271,30 @@ class App(ctk.CTk):
             self.set_ports.insert(0, ports)
         self.set_ports.grid(row=row, column=1, sticky='ew', padx=6)
         row += 1
+        label('สุ่ม: ตู้ (ตู้:แบบ:ครั้ง)')
+        self.set_boxes = ctk.CTkEntry(t, font=f(12), fg_color=CARD, border_color=BORDER,
+                                      placeholder_text='เช่น 3:1:5, 6:10:0  = ตู้ 3 กด 1 DRAFT 5 ครั้ง, ตู้ 6 กด 10 DRAFTS จนหมด')
+        if parse_boxes(self.cfg):
+            self.set_boxes.insert(0, boxes_to_text(parse_boxes(self.cfg)))
+        self.set_boxes.grid(row=row, column=1, sticky='ew', padx=6)
+        row += 1
+        ctk.CTkLabel(t, text='ตู้ = ลำดับในรายการซ้ายของหน้า DRAFT นับจากบน (เปลี่ยนตามอีเวนต์)  ·  แบบ = 1 หรือ 10  ·  '
+                            'ครั้ง = กดกี่ครั้ง (0 = จนตั๋ว/เพชรหมด)',
+                     font=f(11), text_color=MUTED, anchor='w').grid(row=row, column=0, columnspan=3, sticky='w', padx=10)
+        row += 1
+        label('สุ่ม: นักเตะที่ต้องการ')
+        self.set_wanted = ctk.CTkEntry(t, font=f(12), fg_color=CARD, border_color=BORDER,
+                                       placeholder_text='เช่น MARCELO, PETIT  (ได้ตัวไหน ชื่อจะไปอยู่หน้าชื่อไฟล์)')
+        if self.cfg.get('gacha_wanted'):
+            self.set_wanted.insert(0, ', '.join(self.cfg['gacha_wanted']))
+        self.set_wanted.grid(row=row, column=1, sticky='ew', padx=6)
+        row += 1
+        self.set_buy = ctk.CTkCheckBox(t, text='ตั๋วหมด -> ซื้อตั๋วด้วยเพชร (ใบละ 3,000) ไม่ใช้ FC Points', font=f(12),
+                                       text_color=TEXT, fg_color=ACCENT, hover_color='#16a34a', border_color=BORDER)
+        if self.cfg.get('gacha_buy_gems', True):
+            self.set_buy.select()
+        self.set_buy.grid(row=row, column=0, columnspan=3, sticky='w', padx=10, pady=(4, 8))
+        row += 1
         ctk.CTkButton(t, text='บันทึก', width=100, font=f(13), fg_color=ACCENT, hover_color='#16a34a',
                       text_color='#06140b', command=self._save_settings).grid(row=row, column=1, sticky='w', padx=6, pady=10)
         row += 1
@@ -320,6 +350,14 @@ class App(ctk.CTk):
 
     def _on_mode(self, label: str):
         self.mode_key = next(k for k, v in MODES.items() if v == label)
+        self._update_style_hint()
+        self.refresh_accounts()
+
+    def _on_gacha(self):
+        on = bool(self.gacha_chk.get())
+        save_local_config({'gacha_enabled': on})
+        self.cfg['gacha_enabled'] = on
+        self._update_style_hint()
         self.refresh_accounts()
 
     def _on_style(self, label: str):
@@ -330,6 +368,17 @@ class App(ctk.CTk):
         self.refresh_accounts()
 
     def _update_style_hint(self):
+        if self.mode_key == 'dong':
+            self.style_seg.pack_forget()
+            self.gacha_chk.pack(side='left', padx=(0, 8), before=self.style_hint)
+            boxes = parse_boxes(self.cfg)
+            txt = ('ทุกบัญชีวันละครั้ง: รับของ' + (f' + สุ่ม ตู้ {boxes_to_text(boxes) or "(ยังไม่ตั้ง)"} (ตู้:แบบ:ครั้ง)'
+                                                   if self.cfg.get('gacha_enabled') else ''))
+            self.style_hint.configure(text=txt)
+            return
+        self.gacha_chk.pack_forget()
+        if not self.style_seg.winfo_ismapped():
+            self.style_seg.pack(side='left', before=self.style_hint)
         self.style_hint.configure(text='รอบแรกเล่นจน Kick Off ครบ วันต่อไปรับของอย่างเดียว'
                                   if self.style_key == 'all' else 'H2H วันละ 5 นัด + งานรายวัน ทุกวัน')
 
@@ -413,7 +462,8 @@ class App(ctk.CTk):
         self._bg(job)
 
     def refresh_accounts(self):
-        rows = self.store.summary(self.style_key, int(self.cfg.get('h2h_matches', 5)))
+        rows = self.store.summary(self.style_key, int(self.cfg.get('h2h_matches', 5)), mode=self.mode_key,
+                                  gacha=bool(self.cfg.get('gacha_enabled')))
         done = sum(r['daily_today'] for r in rows)
         n_in = sum('IN' in r['where'] and r['where'] != 'IN=OUT' for r in rows)
         todo = sum(r['plan']['action'] != 'skip' and not r['locked'] for r in rows)
@@ -433,6 +483,10 @@ class App(ctk.CTk):
         self.acc_box.configure(state='disabled')
         self.plan_box.configure(state='normal')
         self.plan_box.delete('1.0', 'end')
+        if self.mode_key == 'dong':
+            dong_done = sum(r['last_dong'] == time.strftime('%Y-%m-%d') for r in rows)
+            self.plan_box.insert('end', f'โหลดดอง: ทำแล้ววันนี้ {dong_done}/{len(rows)}  ·  '
+                                        f'มีนักเตะที่ต้องการ {sum(bool(r["players"]) for r in rows)} บัญชี\n')
         if self.mode_key == 'new':
             self.plan_box.insert('end', 'งานที่เลือก = สร้างบัญชีใหม่: ไม่แตะบัญชีด้านล่าง บัญชีใหม่จะเก็บที่ output\n'
                                         '(ถ้าเปลี่ยนเป็นฟาร์มบัญชีเดิม จะทำตามนี้)\n')
@@ -475,14 +529,23 @@ class App(ctk.CTk):
             return
         ports = [int(p) for p in self.set_ports.get().replace(' ', '').split(',') if p.isdigit()]
         inp, out = self.set_in.get().strip(), self.set_out.get().strip()
+        boxes_txt = self.set_boxes.get().strip()
+        boxes = boxes_from_text(boxes_txt)
+        if boxes_txt and not boxes:
+            self.log('ช่องตู้สุ่มเขียนไม่ถูก ต้องเป็น ตู้:แบบ:ครั้ง เช่น 3:1:5, 6:10:0 (แบบ = 1 หรือ 10)')
+            return
+        wanted = [w.strip() for w in self.set_wanted.get().split(',') if w.strip()]
         save_local_config({'input_dir': inp, 'output_dir': out or inp, 'extra_ports': ports,
-                           'daily_from_output': bool(self.set_outq.get())})
+                           'daily_from_output': bool(self.set_outq.get()),
+                           'gacha_boxes': boxes, 'gacha_wanted': wanted, 'gacha_buy_gems': bool(self.set_buy.get())})
         self.cfg = load_config()
         self.store = self._make_store()
         for w in self.workers.values():
             w.cfg, w.store = self.cfg, self.store
+        self._update_style_hint()
         self.refresh_accounts()
-        self.log(f'บันทึกการตั้งค่าแล้ว  input={self.store.in_dir}  output={self.store.out_dir}')
+        self.log(f'บันทึกการตั้งค่าแล้ว  input={self.store.in_dir}  output={self.store.out_dir}  '
+                 f'สุ่ม={boxes_to_text(boxes) or "-"}  นักเตะ={", ".join(wanted) or "-"}')
 
     # ------------------------------------------------------------------ event loop
     def poll(self):

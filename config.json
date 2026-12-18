@@ -23,5 +23,9 @@
   "match_modes": [
     "manager",
     "h2h"
-  ]
+  ],
+  "gacha_enabled": false,
+  "gacha_boxes": [],
+  "gacha_buy_gems": true,
+  "gacha_wanted": []
 }
