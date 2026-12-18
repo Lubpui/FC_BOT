@@ -414,6 +414,9 @@ REACH_HOME_RULES = [
     DISCONNECT_RULE,
     Rule('หน้าล็อกอิน Google -> ข้าม', _rh_google, lambda c: (c.screen.back(), c.wait(4))),
     Rule('popup -> ปิด', _rh_popup, _rh_close),
+    # แพ็ก "Choose Your Rewards" ที่ยังไม่ได้เลือก (เช่น Kick Off Day 2 Reward Pack) เด้งขึ้นทันทีที่เปิดเกม ไม่เลือกจะไปต่อไม่ได้
+    Rule('แพ็กเลือกรางวัล', lambda v, c: v.has_text((300, 70, 980, 115), 'Choose Your Rewards')
+         or v.has_text(CONFIRM_CLAIM_TEXT, *CONFIRM_CLAIM_WORDS), lambda c: pick_reward(c)),
     Rule('ปุ่มเขียว (รับของค้าง)', lambda v, c: bool(__import__('core.ui', fromlist=['x']).pill_with(
         v, 'CONTINUE', 'TAP TO OPEN', 'REVEAL ALL', 'CLAIM REWARD')),
          lambda c: c.tap(*__import__('core.ui', fromlist=['x']).pill_with(
@@ -627,10 +630,15 @@ def handle_rewards(c: Ctx, max_steps: int = 15):
         c.wait(2)
 
 
+CONFIRM_CLAIM_TEXT = (250, 330, 1020, 380)
+CONFIRM_CLAIM_WORDS = ('selected rewards', 'claiming the')
+
+
 def pick_reward(c: Ctx) -> bool:
     """หน้า "Choose Your Rewards To Continue" (เลือก 1 จาก 2/3): เลือกใบซ้ายสุด (ใบแรก) -> CLAIM -> CONFIRM"""
     v = c.vision
-    if v.has_text((260, 330, 1020, 380), 'Confirm claiming'):        # ค้างอยู่ที่ dialog ยืนยัน
+    # dialog ยืนยัน "Confirm claiming the selected rewards?" OCR มักอ่าน C เป็น Z ("Zonfirm") จับจากท้ายประโยคแทน
+    if v.has_text(CONFIRM_CLAIM_TEXT, *CONFIRM_CLAIM_WORDS):         # ค้างอยู่ที่ dialog ยืนยัน
         c.tap(828, 435, 5)
         return True
     if not v.has_text((300, 70, 980, 115), 'Choose Your Rewards'):
@@ -645,7 +653,7 @@ def pick_reward(c: Ctx) -> bool:
     pt = ui.pill_with(v, 'CLAIM', region=(300, 630, 980, 710)) or (640, 670)
     c.tap(*pt, 4)
     v.refresh()
-    if v.has_text((260, 320, 1020, 380), 'Confirm claiming'):
+    if v.has_text(CONFIRM_CLAIM_TEXT, *CONFIRM_CLAIM_WORDS):
         c.tap(828, 435, 5)                # CONFIRM (ปุ่มเขียว ไม่ใช่การซื้อ)
     return True
 
